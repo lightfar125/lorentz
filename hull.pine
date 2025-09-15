@@ -1,0 +1,81 @@
+//@version=6
+strategy("Hull %R Lorentz Strategy", overlay=true, calc_on_order_fills=true, calc_on_every_tick=false)
+
+// === Inputs ===
+wrLen        = input.int(14, "Williams %R Length")
+wrOverbought = input.int(-20)
+wrOversold   = input.int(-80)
+
+lorentzLen   = input.int(20, "Lorentz Length")
+lorentzGamma = input.float(0.005)
+lorentzThresh= input.float(0.7)
+
+hmaFastLen   = input.int(21, "HMA Fast")
+hmaSlowLen   = input.int(55, "HMA Slow")
+
+tpPips       = input.int(30, "TP (pips)")
+slPips       = input.int(80, "SL (pips)")
+maxBarsTrade = input.int(24)
+riskPercent  = input.float(1.0)
+
+// === Hull Moving Averages ===
+hmaFast = ta.wma(2*ta.wma(close, hmaFastLen/2) - ta.wma(close, hmaFastLen), math.round(math.sqrt(hmaFastLen)))
+hmaSlow = ta.wma(2*ta.wma(close, hmaSlowLen/2) - ta.wma(close, hmaSlowLen), math.round(math.sqrt(hmaSlowLen)))
+
+// === %R Calculation ===
+highestHigh = ta.highest(high, wrLen)
+lowestLow   = ta.lowest(low, wrLen)
+wr = ((highestHigh - close) / (highestHigh - lowestLow)) * -100
+
+// === Lorentzian Filter ===
+returns = array.new_float(lorentzLen, 0.0)
+for i=0 to lorentzLen-1
+    array.set(returns, i, math.log(close / close[i+1]))
+
+sumLorentz = 0.0
+for i=0 to lorentzLen-1
+    x = array.get(returns, i)
+    sumLorentz += 1 / (1 + math.pow(x / lorentzGamma, 2))
+
+lorentzScore = sumLorentz / lorentzLen
+
+// === Entry Conditions ===
+longSignal  = wr < wrOversold and lorentzScore > lorentzThresh and close > hmaFast and hmaFast > hmaSlow
+shortSignal = wr > wrOverbought and lorentzScore > lorentzThresh and close < hmaFast and hmaFast < hmaSlow
+
+// === Pip Calculation ===
+pipValue = syminfo.mintick
+tp = tpPips * pipValue
+sl = slPips * pipValue
+riskAmount = strategy.equity * (riskPercent/100)
+positionSize = math.min(riskAmount/sl, 1000)  // cap
+
+// === Entries & Exits ===
+if longSignal
+    strategy.entry("Long", strategy.long, qty=positionSize)
+if shortSignal
+    strategy.entry("Short", strategy.short, qty=positionSize)
+
+if strategy.position_size > 0
+    strategy.exit("Exit Long", "Long", stop=strategy.position_avg_price - sl, limit=strategy.position_avg_price + tp)
+if strategy.position_size < 0
+    strategy.exit("Exit Short", "Short", stop=strategy.position_avg_price + sl, limit=strategy.position_avg_price - tp)
+
+// === Max Bars Trade ===
+var int entryBar = na
+if strategy.position_size != 0 and na(entryBar)
+    entryBar := bar_index
+if strategy.position_size == 0
+    entryBar := na
+if not na(entryBar) and bar_index - entryBar >= maxBarsTrade
+    strategy.close_all()
+    entryBar := na
+
+// === Plots ===
+plot(wr, title="%R", color=color.blue)
+hline(wrOverbought, "Overbought", color=color.red)
+hline(wrOversold, "Oversold", color=color.green)
+plot(hmaFast, color=color.orange)
+plot(hmaSlow, color=color.purple)
+plotshape(longSignal, style=shape.triangleup, color=color.green, location=location.belowbar)
+plotshape(shortSignal, style=shape.triangledown, color=color.red, location=location.abovebar)
